@@ -1,0 +1,516 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Invasión Alien - 20 Niveles PRO</title>
+<style>
+body{margin:0;padding:0;display:flex;justify-content:center;align-items:center;min-height:100vh;background:linear-gradient(#1a1a2e,#16213e);font-family:Arial,sans-serif;overflow:hidden}
+canvas{border:3px solid #0f3460;background:linear-gradient(#87CEEB 0%,#90EE90 100%);box-shadow:0 10px 30px #0008;cursor:pointer;outline:none}
+#ui{position:absolute;top:12px;left:12px;color:#fff;font-size:20px;font-weight:bold;text-shadow:2px 2px 4px #000;z-index:10;pointer-events:none;line-height:1.4}
+#instructions{position:absolute;bottom:14px;left:50%;transform:translateX(-50%);color:#fff;font-size:16px;text-shadow:2px 2px 4px #000;text-align:center;z-index:10;pointer-events:none;max-width:90%}
+#ability{position:absolute;bottom:50px;left:50%;transform:translateX(-50%);color:#FFFF00;font-size:18px;font-weight:bold;text-shadow:2px 2px 4px #000;background:rgba(0,0,0,0.5);padding:6px 14px;border-radius:20px;border:2px solid #FFFF00;display:none;z-index:10;pointer-events:none}
+</style>
+</head>
+<body>
+<canvas id="gameCanvas" width="1200" height="600" tabindex="0"></canvas>
+<div id="ui">
+<div>🌌 Nivel <span id="level">1</span> - <span id="alienName">Verde</span></div>
+<div>Puntos: <span id="score">0</span> | Aliens: <span id="birds">3</span></div>
+</div>
+<div id="instructions">Arrastra el alien para apuntar y suelta para lanzar - ESPACIO para habilidad</div>
+<div id="ability">¡PULSA ESPACIO PARA HABILIDAD!</div>
+<script>
+const canvas=document.getElementById('gameCanvas'),ctx=canvas.getContext('2d');
+const scoreEl=document.getElementById('score'),birdsEl=document.getElementById('birds'),levelEl=document.getElementById('level'),alienNameEl=document.getElementById('alienName'),uiEl=document.getElementById('ui'),instructionsEl=document.getElementById('instructions'),abilityEl=document.getElementById('ability');
+
+const STATES={MENU:'menu',LEVEL_SELECT:'level_select',STORY:'story',PLAYING:'playing',LEVEL_COMPLETE:'level_complete',GAME_OVER:'game_over',NEW_USER_CONFIRM:'new_user_confirm'};
+let gameState=STATES.MENU,currentLevel=1,unlockedLevels=parseInt(localStorage.getItem('unlockedLevels'))||1;
+let score=0,isDragging=false,gameOver=false,waitingForNext=false,waitTimer=0,storyStep=0;
+const slingshotPos={x:150,y:450};
+let dragStart={x:150,y:450},dragEnd={x:150,y:450},maxDragDistance=300;
+let alienQueue=[],activeAlien=null,humans=[],blocks=[],particles=[];
+const stars=Array.from({length:80},()=>({x:Math.random()*1200,y:Math.random()*350,r:Math.random()*1.5+0.3,a:Math.random()*0.5+0.2}));
+
+// SONIDOS - Web Audio sin archivos externos
+let audioCtx=null;
+function initAudio(){if(!audioCtx) audioCtx=new (window.AudioContext||window.webkitAudioContext)();}
+function playSound(type){
+  try{initAudio(); if(!audioCtx) return;
+  let o=audioCtx.createOscillator(), g=audioCtx.createGain(); o.connect(g); g.connect(audioCtx.destination);
+  if(type==='impact'){o.frequency.value=180+Math.random()*80; g.gain.setValueAtTime(0.25,audioCtx.currentTime); g.gain.exponentialRampToValueAtTime(0.01,audioCtx.currentTime+0.12); o.start(); o.stop(audioCtx.currentTime+0.12);}
+  else if(type==='glass'){o.type='square'; o.frequency.value=900+Math.random()*400; g.gain.setValueAtTime(0.15,audioCtx.currentTime); g.gain.exponentialRampToValueAtTime(0.01,audioCtx.currentTime+0.25); o.start(); o.stop(audioCtx.currentTime+0.25);}
+  else if(type==='iron'){o.frequency.value=350; o.type='sawtooth'; g.gain.setValueAtTime(0.2,audioCtx.currentTime); g.gain.exponentialRampToValueAtTime(0.01,audioCtx.currentTime+0.15); o.start(); o.stop(audioCtx.currentTime+0.15);}
+  else if(type==='explosion'){o.frequency.value=120; o.frequency.exponentialRampToValueAtTime(25,audioCtx.currentTime+0.5); g.gain.setValueAtTime(0.6,audioCtx.currentTime); g.gain.exponentialRampToValueAtTime(0.01,audioCtx.currentTime+0.6); o.start(); o.stop(audioCtx.currentTime+0.6); let o2=audioCtx.createOscillator(),g2=audioCtx.createGain(); o2.connect(g2); g2.connect(audioCtx.destination); o2.frequency.value=60; o2.frequency.linearRampToValueAtTime(10,audioCtx.currentTime+0.4); g2.gain.setValueAtTime(0.4,audioCtx.currentTime); g2.gain.exponentialRampToValueAtTime(0.01,audioCtx.currentTime+0.5); o2.start(); o2.stop(audioCtx.currentTime+0.5);}
+  else if(type==='launch'){o.frequency.value=200; o.frequency.linearRampToValueAtTime(400,audioCtx.currentTime+0.1); g.gain.setValueAtTime(0.2,audioCtx.currentTime); g.gain.exponentialRampToValueAtTime(0.01,audioCtx.currentTime+0.15); o.start(); o.stop(audioCtx.currentTime+0.15);}
+  else if(type==='dust'){o.frequency.value=80; g.gain.setValueAtTime(0.15,audioCtx.currentTime); g.gain.exponentialRampToValueAtTime(0.01,audioCtx.currentTime+0.4); o.start(); o.stop(audioCtx.currentTime+0.3);}
+  }catch(e){}
+}
+
+// TIPOS DE ALIEN - diseños y habilidades
+const ALIEN_TYPES={
+  normal:{name:'Verde',color:'#00FF00',stroke:'#00AA00',radius:22,damage:1,speed:1,unlock:1,desc:'Básico'},
+  rapido:{name:'Rápido Cyan',color:'#00FFFF',stroke:'#00AAAA',radius:18,damage:0.8,speed:1.5,unlock:4,desc:'Muy veloz'},
+  pesado:{name:'Rojo Pesado',color:'#FF3333',stroke:'#AA0000',radius:28,damage:2.5,speed:0.85,unlock:7,desc:'Atraviesa madera'},
+  explosivo:{name:'Naranja Bomba',color:'#FF8800',stroke:'#CC5500',radius:24,damage:1, speed:1,unlock:10,desc:'Explota con ESPACIO'},
+  perforador:{name:'Violeta Taladro',color:'#AA44FF',stroke:'#7722AA',radius:22,damage:3.5,speed:1.1,unlock:14,desc:'Atraviesa hierro'},
+  gigante:{name:'Dorado Titán',color:'#FFD700',stroke:'#AA8800',radius:36,damage:5,speed:0.75,unlock:18,desc:'Destrucción masiva'}
+};
+
+// MATERIALES
+const MATERIALS={
+  wood:{name:'Madera',color:'#8B4513',stroke:'#5A2E0C',health:1,points:100},
+  glass:{name:'Cristal',color:'rgba(150,210,255,0.65)',stroke:'#88CCFF',health:1,points:50},
+  iron:{name:'Hierro',color:'#777777',stroke:'#444444',health:3,points:300}
+};
+
+// HISTORIAS 20 NIVELES
+const stories={
+ 1:[{speaker:"Comandante Zyx",text:"¡Tropas! Prisión de madera. Perfecta para practicar el lanzador.",image:"alien_commander"}],
+ 2:[{speaker:"Zyx",text:"Dos prisiones de madera. Doble objetivo.",image:"alien_commander"}],
+ 3:[{speaker:"Glorb",text:"¡Cristal detectado! Se rompe fácil pero cuidado con los fragmentos.",image:"alien_soldier"}],
+ 4:[{speaker:"Zyx",text:"¡NUEVO ALIEN DESBLOQUEADO! Alien CELESTE RÁPIDO. Es pequeño pero vuela como un rayo.",image:"alien_commander"},{speaker:"Zyx",text:"Nivel 4: Puente de madera. Usa la velocidad.",image:"alien_commander"}],
+ 5:[{speaker:"Zyx",text:"Fortaleza con base de HIERRO. La madera es media, el cristal frágil, pero el hierro... necesitarás más potencia.",image:"alien_commander"}],
+ 6:[{speaker:"Glorb",text:"Castillo de 2 torres. Hierro en la base, madera arriba.",image:"alien_soldier"}],
+ 7:[{speaker:"Zyx",text:"¡NUEVO! Alien ROJO PESADO. Atraviesa madera y cristal sin frenar. Ideal para torres.",image:"alien_commander"},{speaker:"Zyx",text:"Nivel 7: Pirámide de 3 pisos. Apunta a la base.",image:"alien_commander"}],
+ 8:[{speaker:"Glorb",text:"Fortaleza media con murallas de hierro.",image:"alien_soldier"}],
+ 9:[{speaker:"Zyx",text:"Puente largo. Dos torres separadas.",image:"alien_commander"}],
+ 10:[{speaker:"Zyx",text:"¡BOMBA NARANJA DESBLOQUEADA! Pulsa ESPACIO en vuelo o deja que impacte. ¡Explosión masiva!",image:"alien_commander"},{speaker:"Zyx",text:"Nivel 10: Pirámide grande de 5 pisos. Usa la bomba.",image:"alien_commander"}],
+ 11:[{speaker:"Glorb",text:"Castillo grande con 2 fortalezas. Cristal + hierro + madera.",image:"alien_soldier"}],
+ 12:[{speaker:"Zyx",text:"Doble fortaleza. Muy difícil.",image:"alien_commander"}],
+ 13:[{speaker:"Zyx",text:"Ciudad de 4 torres de diferentes alturas.",image:"alien_commander"}],
+ 14:[{speaker:"Zyx",text:"¡NUEVO! Alien VIOLETA PERFORADOR. ¡Atraviesa el hierro como mantequilla! Brillará al perforar.",image:"alien_commander"},{speaker:"Zyx",text:"Fortaleza de hierro casi puro. Solo el perforador puede.",image:"alien_commander"}],
+ 15:[{speaker:"Zyx",text:"Niveles 15-20: MODO EXTREMO. Grandes fortalezas combinadas. ¡Prepárate!",image:"alien_commander"}],
+ 16:[{speaker:"Glorb",text:"Fortaleza con núcleo protegido por hierro y cristal.",image:"alien_soldier"}],
+ 17:[{speaker:"Zyx",text:"Triple puente. 3 castillos conectados.",image:"alien_commander"}],
+ 18:[{speaker:"Zyx",text:"¡TITÁN DORADO DESBLOQUEADO! Gigante, lento pero destruye TODO. 5 de daño.",image:"alien_commander"},{speaker:"Zyx",text:"Castillo de 5 torres de hierro. El Titán es necesario.",image:"alien_commander"}],
+ 19:[{speaker:"Glorb",text:"Mega fortaleza. La más grande hasta ahora.",image:"alien_soldier"}],
+ 20:[{speaker:"Zyx",text:"MISIÓN FINAL: Fortaleza suprema con 5 torres, puentes, pirámide central, hierro, cristal y madera. ¡10 aliens para lograrlo!",image:"alien_commander"}]
+};
+
+// GENERADOR DE NIVELES PROGRESIVOS
+function genLevels(){
+ const L={};
+ // Helpers
+ const H=550; // suelo
+ const add=(arr,x,y,w,h,m)=>arr.push({x,y: y===undefined?H-100:y,width:w,height:h,material:m||'wood'});
+ // Nivel 1 - Torre simple madera
+ L[1]={aliens:['normal','normal','normal'], pigs:[{x:900,y:500}], blocks:[{x:850,y:500,w:30,h:50,m:'wood'},{x:920,y:500,w:30,h:50,m:'wood'},{x:850,y:450,w:100,h:20,m:'wood'}]};
+ // Nivel 2 - Dos torres madera
+ L[2]={aliens:['normal','normal','normal'], pigs:[{x:850,y:500},{x:950,y:500}], blocks:[{x:800,y:500,w:30,h:50,m:'wood'},{x:880,y:500,w:30,h:50,m:'wood'},{x:800,y:450,w:110,h:20,m:'wood'},{x:920,y:500,w:30,h:50,m:'wood'},{x:1000,y:500,w:30,h:50,m:'wood'},{x:920,y:450,w:110,h:20,m:'wood'}]};
+ // Nivel 3 - Pirámide madera + cristal
+ L[3]={aliens:['normal','normal','normal','normal'], pigs:[{x:850,y:500},{x:950,y:450},{x:1050,y:500}], blocks:[{x:800,y:500,w:30,h:50,m:'wood'},{x:880,y:500,w:30,h:50,m:'wood'},{x:800,y:450,w:110,h:20,m:'wood'},{x:900,y:500,w:30,h:50,m:'glass'},{x:980,y:500,w:30,h:50,m:'glass'},{x:900,y:450,w:110,h:20,m:'glass'},{x:900,y:400,w:110,h:20,m:'wood'},{x:1000,y:500,w:30,h:50,m:'wood'},{x:1080,y:500,w:30,h:50,m:'wood'},{x:1000,y:450,w:110,h:20,m:'wood'}]};
+ // Nivel 4 - Puente (desbloqueo rápido)
+ L[4]={aliens:['normal','normal','rapido','normal'], pigs:[{x:850,y:500},{x:1000,y:450}], blocks:[{x:750,y:500,w:30,h:50,m:'wood'},{x:830,y:500,w:30,h:50,m:'wood'},{x:750,y:450,w:110,h:20,m:'wood'},{x:950,y:500,w:30,h:50,m:'wood'},{x:1030,y:500,w:30,h:50,m:'wood'},{x:950,y:450,w:110,h:20,m:'wood'},{x:830,y:450,w:200,h:20,m:'glass'}]};
+ // Nivel 5 - Fortaleza con hierro base
+ L[5]={aliens:['normal','rapido','normal','pesado','normal'], pigs:[{x:800,y:500},{x:900,y:450},{x:1050,y:500}], blocks:[{x:700,y:500,w:30,h:50,m:'iron'},{x:780,y:500,w:30,h:50,m:'iron'},{x:700,y:450,w:110,h:20,m:'wood'},{x:850,y:500,w:30,h:50,m:'wood'},{x:930,y:500,w:30,h:50,m:'wood'},{x:850,y:450,w:110,h:20,m:'wood'},{x:1000,y:500,w:30,h:50,m:'iron'},{x:1080,y:500,w:30,h:50,m:'iron'},{x:1000,y:450,w:110,h:20,m:'glass'},{x:900,y:400,w:110,h:20,m:'glass'}]};
+ // Nivel 6 - Castillo 2 torres
+ L[6]={aliens:['rapido','normal','normal','pesado'], pigs:[{x:850,y:500},{x:950,y:400},{x:1050,y:500}], blocks:[{x:800,y:500,w:30,h:50,m:'iron'},{x:880,y:500,w:30,h:50,m:'iron'},{x:800,y:450,w:110,h:20,m:'wood'},{x:800,y:400,w:30,h:50,m:'wood'},{x:880,y:400,w:30,h:50,m:'wood'},{x:800,y:350,w:110,h:20,m:'glass'},{x:1000,y:500,w:30,h:50,m:'iron'},{x:1080,y:500,w:30,h:50,m:'iron'},{x:1000,y:450,w:110,h:20,m:'wood'},{x:1000,y:400,w:30,h:50,m:'wood'},{x:1080,y:400,w:30,h:50,m:'wood'},{x:1000,y:350,w:110,h:20,m:'glass'},{x:880,y:400,w:200,h:20,m:'wood'}]};
+ // Nivel 7 - Pirámide 3 pisos (desbloqueo pesado)
+ L[7]={aliens:['normal','rapido','pesado','normal','pesado'], pigs:[{x:800,y:500},{x:900,y:450},{x:1000,y:400},{x:1050,y:500}], blocks:[
+   {x:750,y:500,w:30,h:50,m:'iron'},{x:830,y:500,w:30,h:50,m:'iron'},{x:910,y:500,w:30,h:50,m:'iron'},{x:990,y:500,w:30,h:50,m:'iron'},{x:1070,y:500,w:30,h:50,m:'iron'},
+   {x:750,y:450,w:110,h:20,m:'wood'},{x:910,y:450,w:110,h:20,m:'wood'},
+   {x:800,y:450,w:30,h:50,m:'wood'},{x:880,y:450,w:30,h:50,m:'wood'},{x:960,y:450,w:30,h:50,m:'wood'},
+   {x:800,y:400,w:110,h:20,m:'glass'},{x:960,y:400,w:30,h:50,m:'wood'},{x:1000,y:400,w:110,h:20,m:'wood'}
+ ]};
+ // Nivel 8 - Fortaleza media
+ L[8]={aliens:['pesado','normal','rapido','normal','pesado'], pigs:[{x:800,y:500},{x:900,y:450},{x:1000,y:500},{x:1050,y:400}], blocks:[
+   {x:700,y:500,w:30,h:50,m:'iron'},{x:780,y:500,w:30,h:50,m:'iron'},{x:700,y:450,w:110,h:20,m:'iron'},
+   {x:700,y:400,w:30,h:50,m:'wood'},{x:780,y:400,w:30,h:50,m:'wood'},{x:700,y:350,w:110,h:20,m:'glass'},
+   {x:850,y:500,w:30,h:50,m:'wood'},{x:930,y:500,w:30,h:50,m:'wood'},{x:850,y:450,w:110,h:20,m:'wood'},
+   {x:1000,y:500,w:30,h:50,m:'iron'},{x:1080,y:500,w:30,h:50,m:'iron'},{x:1000,y:450,w:110,h:20,m:'iron'},{x:1000,y:400,w:30,h:50,m:'wood'},{x:1080,y:400,w:30,h:50,m:'wood'},{x:1000,y:350,w:110,h:20,m:'glass'}
+ ]};
+ // Nivel 9 - Puente largo
+ L[9]={aliens:['normal','pesado','rapido','normal','pesado','normal'], pigs:[{x:800,y:500},{x:900,y:450},{x:1050,y:500}], blocks:[
+   {x:700,y:500,w:30,h:50,m:'iron'},{x:780,y:500,w:30,h:50,m:'iron'},{x:700,y:450,w:110,h:20,m:'iron'},
+   {x:1000,y:500,w:30,h:50,m:'iron'},{x:1080,y:500,w:30,h:50,m:'iron'},{x:1000,y:450,w:110,h:20,m:'iron'},
+   {x:780,y:450,w:300,h:20,m:'glass'}, // puente largo cristal
+   {x:850,y:400,w:30,h:50,m:'wood'},{x:930,y:400,w:30,h:50,m:'wood'},{x:850,y:350,w:110,h:20,m:'wood'}
+ ]};
+ // Nivel 10 - Pirámide grande 5 pisos (desbloqueo explosivo)
+ L[10]={aliens:['normal','rapido','pesado','explosivo','normal'], pigs:[{x:800,y:500},{x:900,y:450},{x:1000,y:400},{x:1050,y:500},{x:900,y:350}], blocks:[
+   {x:700,y:500,w:30,h:50,m:'iron'},{x:780,y:500,w:30,h:50,m:'iron'},{x:860,y:500,w:30,h:50,m:'iron'},{x:940,y:500,w:30,h:50,m:'iron'},{x:1020,y:500,w:30,h:50,m:'iron'},{x:1100,y:500,w:30,h:50,m:'iron'},
+   {x:700,y:450,w:110,h:20,m:'wood'},{x:860,y:450,w:110,h:20,m:'wood'},{x:1020,y:450,w:110,h:20,m:'wood'},
+   {x:750,y:450,w:30,h:50,m:'wood'},{x:830,y:450,w:30,h:50,m:'wood'},{x:910,y:450,w:30,h:50,m:'wood'},{x:990,y:450,w:30,h:50,m:'wood'},
+   {x:750,y:400,w:110,h:20,m:'glass'},{x:910,y:400,w:110,h:20,m:'glass'},
+   {x:800,y:400,w:30,h:50,m:'iron'},{x:880,y:400,w:30,h:50,m:'iron'},
+   {x:800,y:350,w:110,h:20,m:'wood'}
+ ]};
+ // Nivel 11 - Castillo grande
+ L[11]={aliens:['pesado','explosivo','rapido','normal','explosivo'], pigs:[{x:800,y:500},{x:900,y:450},{x:1000,y:500},{x:1050,y:400},{x:850,y:350}], blocks:[
+   {x:700,y:500,w:30,h:50,m:'iron'},{x:780,y:500,w:30,h:50,m:'iron'},{x:700,y:450,w:110,h:20,m:'iron'},{x:700,y:400,w:30,h:50,m:'wood'},{x:780,y:400,w:30,h:50,m:'wood'},{x:700,y:350,w:110,h:20,m:'glass'},
+   {x:850,y:500,w:30,h:50,m:'wood'},{x:930,y:500,w:30,h:50,m:'wood'},{x:850,y:450,w:110,h:20,m:'wood'},{x:850,y:400,w:30,h:50,m:'glass'},{x:930,y:400,w:30,h:50,m:'glass'},{x:850,y:350,w:110,h:20,m:'wood'},
+   {x:1000,y:500,w:30,h:50,m:'iron'},{x:1080,y:500,w:30,h:50,m:'iron'},{x:1000,y:450,w:110,h:20,m:'iron'},{x:1000,y:400,w:30,h:50,m:'wood'},{x:1080,y:400,w:30,h:50,m:'wood'},{x:1000,y:350,w:110,h:20,m:'glass'},{x:1000,y:300,w:30,h:50,m:'iron'},{x:1080,y:300,w:30,h:50,m:'iron'},{x:1000,y:250,w:110,h:20,m:'iron'}
+ ]};
+ // Nivel 12 - Doble fortaleza
+ L[12]={aliens:['rapido','pesado','explosivo','explosivo','normal','rapido'], pigs:[{x:780,y:500},{x:880,y:450},{x:980,y:500},{x:1080,y:450},{x:850,y:350}], blocks:[
+   {x:700,y:500,w:30,h:50,m:'iron'},{x:780,y:500,w:30,h:50,m:'iron'},{x:700,y:450,w:110,h:20,m:'wood'},{x:700,y:400,w:30,h:50,m:'glass'},{x:780,y:400,w:30,h:50,m:'glass'},{x:700,y:350,w:110,h:20,m:'wood'},
+   {x:850,y:500,w:30,h:50,m:'iron'},{x:930,y:500,w:30,h:50,m:'iron'},{x:850,y:450,w:110,h:20,m:'iron'},{x:850,y:400,w:30,h:50,m:'wood'},{x:930,y:400,w:30,h:50,m:'wood'},{x:850,y:350,w:110,h:20,m:'glass'},
+   {x:1000,y:500,w:30,h:50,m:'iron'},{x:1080,y:500,w:30,h:50,m:'iron'},{x:1000,y:450,w:110,h:20,m:'wood'},{x:1000,y:400,w:30,h:50,m:'wood'},{x:1080,y:400,w:30,h:50,m:'wood'},{x:1000,y:350,w:110,h:20,m:'glass'},{x:1000,y:300,w:30,h:50,m:'iron'},{x:1080,y:300,w:30,h:50,m:'iron'}
+ ]};
+ // Nivel 13 - Ciudad 4 torres
+ L[13]={aliens:['pesado','pesado','explosivo','rapido','normal','explosivo'], pigs:[{x:750,y:500},{x:850,y:450},{x:950,y:500},{x:1050,y:450},{x:1100,y:500}], blocks:[
+   {x:700,y:500,w:30,h:50,m:'iron'},{x:760,y:500,w:30,h:50,m:'iron'},{x:700,y:450,w:90,h:20,m:'wood'},
+   {x:820,y:500,w:30,h:50,m:'wood'},{x:880,y:500,w:30,h:50,m:'wood'},{x:820,y:450,w:90,h:20,m:'glass'},{x:820,y:400,w:30,h:50,m:'wood'},{x:880,y:400,w:30,h:50,m:'wood'},
+   {x:940,y:500,w:30,h:50,m:'iron'},{x:1000,y:500,w:30,h:50,m:'iron'},{x:940,y:450,w:90,h:20,m:'iron'},{x:940,y:400,w:30,h:50,m:'wood'},{x:1000,y:400,w:30,h:50,m:'wood'},{x:940,y:350,w:90,h:20,m:'glass'},
+   {x:1060,y:500,w:30,h:50,m:'wood'},{x:1120,y:500,w:30,h:50,m:'wood'},{x:1060,y:450,w:90,h:20,m:'wood'},{x:1060,y:400,w:30,h:50,m:'glass'},{x:1120,y:400,w:30,h:50,m:'glass'}
+ ]};
+ // Nivel 14 - Fortaleza hierro puro (desbloqueo perforador)
+ L[14]={aliens:['normal','pesado','perforador','explosivo','pesado'], pigs:[{x:800,y:500},{x:900,y:450},{x:1000,y:400},{x:1050,y:500}], blocks:[
+   {x:700,y:500,w:30,h:50,m:'iron'},{x:780,y:500,w:30,h:50,m:'iron'},{x:700,y:450,w:110,h:20,m:'iron'},{x:700,y:400,w:30,h:50,m:'iron'},{x:780,y:400,w:30,h:50,m:'iron'},{x:700,y:350,w:110,h:20,m:'iron'},{x:700,y:300,w:30,h:50,m:'iron'},{x:780,y:300,w:30,h:50,m:'iron'},{x:700,y:250,w:110,h:20,m:'iron'},
+   {x:850,y:500,w:30,h:50,m:'iron'},{x:930,y:500,w:30,h:50,m:'iron'},{x:850,y:450,w:110,h:20,m:'iron'},{x:850,y:400,w:30,h:50,m:'glass'},{x:930,y:400,w:30,h:50,m:'glass'},{x:850,y:350,w:110,h:20,m:'wood'},
+   {x:1000,y:500,w:30,h:50,m:'iron'},{x:1080,y:500,w:30,h:50,m:'iron'},{x:1000,y:450,w:110,h:20,m:'iron'},{x:1000,y:400,w:30,h:50,m:'iron'},{x:1080,y:400,w:30,h:50,m:'iron'}
+ ]};
+ // Nivel 15 - MODO EXTREMO inicio - Gran fortaleza combinada
+ L[15]={aliens:['perforador','perforador','pesado','explosivo','rapido','normal','pesado'], pigs:[{x:760,y:500},{x:860,y:450},{x:960,y:500},{x:1060,y:450},{x:900,y:350},{x:1000,y:300}], blocks:[
+   {x:700,y:500,w:30,h:50,m:'iron'},{x:780,y:500,w:30,h:50,m:'iron'},{x:700,y:450,w:110,h:20,m:'iron'},{x:700,y:400,w:30,h:50,m:'iron'},{x:780,y:400,w:30,h:50,m:'iron'},{x:700,y:350,w:110,h:20,m:'iron'},{x:700,y:300,w:30,h:50,m:'glass'},{x:780,y:300,w:30,h:50,m:'glass'},{x:700,y:250,w:110,h:20,m:'wood'},
+   {x:850,y:500,w:30,h:50,m:'wood'},{x:930,y:500,w:30,h:50,m:'wood'},{x:850,y:450,w:110,h:20,m:'wood'},{x:850,y:400,w:30,h:50,m:'glass'},{x:930,y:400,w:30,h:50,m:'glass'},{x:850,y:350,w:110,h:20,m:'glass'},{x:850,y:300,w:30,h:50,m:'wood'},{x:930,y:300,w:30,h:50,m:'wood'},{x:850,y:250,w:110,h:20,m:'wood'},
+   {x:1000,y:500,w:30,h:50,m:'iron'},{x:1080,y:500,w:30,h:50,m:'iron'},{x:1000,y:450,w:110,h:20,m:'iron'},{x:1000,y:400,w:30,h:50,m:'iron'},{x:1080,y:400,w:30,h:50,m:'iron'},{x:1000,y:350,w:110,h:20,m:'iron'},{x:1000,y:300,w:30,h:50,m:'wood'},{x:1080,y:300,w:30,h:50,m:'wood'},{x:1000,y:250,w:110,h:20,m:'glass'},
+   {x:780,y:400,w:300,h:20,m:'wood'} // puente central
+ ]};
+ // Nivel 16 - Fortaleza con núcleo
+ L[16]={aliens:['perforador','explosivo','pesado','perforador','rapido','pesado'], pigs:[{x:800,y:500},{x:900,y:450},{x:1000,y:400},{x:1050,y:350},{x:900,y:300}], blocks:[
+   {x:700,y:500,w:30,h:50,m:'iron'},{x:780,y:500,w:30,h:50,m:'iron'},{x:700,y:450,w:110,h:20,m:'iron'},{x:700,y:400,w:30,h:50,m:'iron'},{x:780,y:400,w:30,h:50,m:'iron'},{x:700,y:350,w:110,h:20,m:'iron'},{x:700,y:300,w:30,h:50,m:'iron'},{x:780,y:300,w:30,h:50,m:'iron'},{x:700,y:250,w:110,h:20,m:'glass'},{x:700,y:200,w:30,h:50,m:'iron'},{x:780,y:200,w:30,h:50,m:'iron'},
+   {x:850,y:500,w:30,h:50,m:'glass'},{x:930,y:500,w:30,h:50,m:'glass'},{x:850,y:450,w:110,h:20,m:'glass'},
+   {x:1000,y:500,w:30,h:50,m:'iron'},{x:1080,y:500,w:30,h:50,m:'iron'},{x:1000,y:450,w:110,h:20,m:'iron'},{x:1000,y:400,w:30,h:50,m:'iron'},{x:1080,y:400,w:30,h:50,m:'iron'},{x:1000,y:350,w:110,h:20,m:'iron'},{x:1000,y:300,w:30,h:50,m:'wood'},{x:1080,y:300,w:30,h:50,m:'wood'},{x:1000,y:250,w:110,h:20,m:'wood'},{x:1000,y:200,w:30,h:50,m:'glass'},{x:1080,y:200,w:30,h:50,m:'glass'},
+   {x:780,y:350,w:300,h:20,m:'iron'}
+ ]};
+ // Nivel 17 - Triple puente
+ L[17]={aliens:['explosivo','perforador','pesado','perforador','rapido','pesado','explosivo'], pigs:[{x:760,y:500},{x:860,y:450},{x:960,y:400},{x:1060,y:500},{x:900,y:300},{x:1000,y:250}], blocks:[
+   {x:700,y:500,w:30,h:50,m:'iron'},{x:760,y:500,w:30,h:50,m:'iron'},{x:700,y:450,w:90,h:20,m:'iron'},{x:700,y:400,w:30,h:50,m:'wood'},{x:760,y:400,w:30,h:50,m:'wood'},
+   {x:820,y:500,w:30,h:50,m:'iron'},{x:880,y:500,w:30,h:50,m:'iron'},{x:820,y:450,w:90,h:20,m:'wood'},{x:820,y:400,w:30,h:50,m:'glass'},{x:880,y:400,w:30,h:50,m:'glass'},{x:820,y:350,w:90,h:20,m:'glass'},
+   {x:940,y:500,w:30,h:50,m:'iron'},{x:1000,y:500,w:30,h:50,m:'iron'},{x:940,y:450,w:90,h:20,m:'iron'},{x:940,y:400,w:30,h:50,m:'iron'},{x:1000,y:400,w:30,h:50,m:'iron'},{x:940,y:350,w:90,h:20,m:'wood'},{x:940,y:300,w:30,h:50,m:'wood'},{x:1000,y:300,w:30,h:50,m:'wood'},
+   {x:1060,y:500,w:30,h:50,m:'wood'},{x:1120,y:500,w:30,h:50,m:'wood'},{x:1060,y:450,w:90,h:20,m:'glass'},{x:1060,y:400,w:30,h:50,m:'iron'},{x:1120,y:400,w:30,h:50,m:'iron'},
+   {x:760,y:350,w:360,h:20,m:'wood'}, {x:760,y:250,w:360,h:20,m:'glass'}
+ ]};
+ // Nivel 18 - Castillo 5 torres (desbloqueo gigante)
+ L[18]={aliens:['gigante','perforador','pesado','explosivo','rapido','perforador','pesado'], pigs:[{x:750,y:500},{x:850,y:450},{x:950,y:400},{x:1050,y:350},{x:1100,y:500},{x:900,y:300}], blocks:[
+   {x:700,y:500,w:30,h:50,m:'iron'},{x:760,y:500,w:30,h:50,m:'iron'},{x:700,y:450,w:90,h:20,m:'iron'},{x:700,y:400,w:30,h:50,m:'iron'},{x:760,y:400,w:30,h:50,m:'iron'},{x:700,y:350,w:90,h:20,m:'iron'},{x:700,y:300,w:30,h:50,m:'glass'},{x:760,y:300,w:30,h:50,m:'glass'},
+   {x:820,y:500,w:30,h:50,m:'iron'},{x:880,y:500,w:30,h:50,m:'iron'},{x:820,y:450,w:90,h:20,m:'wood'},{x:820,y:400,w:30,h:50,m:'wood'},{x:880,y:400,w:30,h:50,m:'wood'},{x:820,y:350,w:90,h:20,m:'glass'},{x:820,y:300,w:30,h:50,m:'wood'},{x:880,y:300,w:30,h:50,m:'wood'},
+   {x:940,y:500,w:30,h:50,m:'iron'},{x:1000,y:500,w:30,h:50,m:'iron'},{x:940,y:450,w:90,h:20,m:'iron'},{x:940,y:400,w:30,h:50,m:'iron'},{x:1000,y:400,w:30,h:50,m:'iron'},{x:940,y:350,w:90,h:20,m:'iron'},{x:940,y:300,w:30,h:50,m:'wood'},{x:1000,y:300,w:30,h:50,m:'wood'},{x:940,y:250,w:90,h:20,m:'glass'},
+   {x:1060,y:500,w:30,h:50,m:'iron'},{x:1120,y:500,w:30,h:50,m:'iron'},{x:1060,y:450,w:90,h:20,m:'iron'},{x:1060,y:400,w:30,h:50,m:'wood'},{x:1120,y:400,w:30,h:50,m:'wood'},{x:1060,y:350,w:90,h:20,m:'glass'},
+   {x:760,y:250,w:360,h:20,m:'iron'}
+ ]};
+ // Nivel 19 - Mega fortaleza
+ L[19]={aliens:['gigante','perforador','explosivo','perforador','pesado','rapido','gigante','explosivo'], pigs:[{x:760,y:500},{x:860,y:450},{x:960,y:400},{x:1060,y:350},{x:1100,y:500},{x:800,y:350},{x:900,y:300},{x:1000,y:250}], blocks:[
+   {x:700,y:500,w:30,h:50,m:'iron'},{x:780,y:500,w:30,h:50,m:'iron'},{x:700,y:450,w:110,h:20,m:'iron'},{x:700,y:400,w:30,h:50,m:'iron'},{x:780,y:400,w:30,h:50,m:'iron'},{x:700,y:350,w:110,h:20,m:'iron'},{x:700,y:300,w:30,h:50,m:'iron'},{x:780,y:300,w:30,h:50,m:'iron'},{x:700,y:250,w:110,h:20,m:'iron'},{x:700,y:200,w:30,h:50,m:'glass'},{x:780,y:200,w:30,h:50,m:'glass'},
+   {x:850,y:500,w:30,h:50,m:'wood'},{x:930,y:500,w:30,h:50,m:'wood'},{x:850,y:450,w:110,h:20,m:'wood'},{x:850,y:400,w:30,h:50,m:'glass'},{x:930,y:400,w:30,h:50,m:'glass'},{x:850,y:350,w:110,h:20,m:'wood'},{x:850,y:300,w:30,h:50,m:'wood'},{x:930,y:300,w:30,h:50,m:'wood'},{x:850,y:250,w:110,h:20,m:'glass'},{x:850,y:200,w:30,h:50,m:'iron'},{x:930,y:200,w:30,h:50,m:'iron'},
+   {x:1000,y:500,w:30,h:50,m:'iron'},{x:1080,y:500,w:30,h:50,m:'iron'},{x:1000,y:450,w:110,h:20,m:'iron'},{x:1000,y:400,w:30,h:50,m:'iron'},{x:1080,y:400,w:30,h:50,m:'iron'},{x:1000,y:350,w:110,h:20,m:'iron'},{x:1000,y:300,w:30,h:50,m:'wood'},{x:1080,y:300,w:30,h:50,m:'wood'},{x:1000,y:250,w:110,h:20,m:'wood'},{x:1000,y:200,w:30,h:50,m:'glass'},{x:1080,y:200,w:30,h:50,m:'glass'},{x:1000,y:150,w:110,h:20,m:'iron'},
+   {x:780,y:300,w:300,h:20,m:'iron'}
+ ]};
+ // Nivel 20 - Fortaleza suprema final
+ L[20]={aliens:['gigante','gigante','perforador','perforador','explosivo','explosivo','pesado','pesado','rapido','rapido'], pigs:[{x:750,y:500},{x:850,y:450},{x:950,y:400},{x:1050,y:350},{x:1100,y:500},{x:800,y:400},{x:900,y:300},{x:1000,y:250},{x:850,y:350},{x:1050,y:450}], blocks:[
+   {x:700,y:500,w:30,h:50,m:'iron'},{x:780,y:500,w:30,h:50,m:'iron'},{x:700,y:450,w:110,h:20,m:'iron'},{x:700,y:400,w:30,h:50,m:'iron'},{x:780,y:400,w:30,h:50,m:'iron'},{x:700,y:350,w:110,h:20,m:'iron'},{x:700,y:300,w:30,h:50,m:'iron'},{x:780,y:300,w:30,h:50,m:'iron'},{x:700,y:250,w:110,h:20,m:'iron'},{x:700,y:200,w:30,h:50,m:'iron'},{x:780,y:200,w:30,h:50,m:'iron'},{x:700,y:150,w:110,h:20,m:'iron'},
+   {x:850,y:500,w:30,h:50,m:'wood'},{x:930,y:500,w:30,h:50,m:'wood'},{x:850,y:450,w:110,h:20,m:'wood'},{x:850,y:400,w:30,h:50,m:'glass'},{x:930,y:400,w:30,h:50,m:'glass'},{x:850,y:350,w:110,h:20,m:'glass'},{x:850,y:300,w:30,h:50,m:'wood'},{x:930,y:300,w:30,h:50,m:'wood'},{x:850,y:250,w:110,h:20,m:'wood'},{x:850,y:200,w:30,h:50,m:'iron'},{x:930,y:200,w:30,h:50,m:'iron'},{x:850,y:150,w:110,h:20,m:'iron'},
+   {x:1000,y:500,w:30,h:50,m:'iron'},{x:1080,y:500,w:30,h:50,m:'iron'},{x:1000,y:450,w:110,h:20,m:'iron'},{x:1000,y:400,w:30,h:50,m:'iron'},{x:1080,y:400,w:30,h:50,m:'iron'},{x:1000,y:350,w:110,h:20,m:'iron'},{x:1000,y:300,w:30,h:50,m:'iron'},{x:1080,y:300,w:30,h:50,m:'iron'},{x:1000,y:250,w:110,h:20,m:'iron'},{x:1000,y:200,w:30,h:50,m:'iron'},{x:1080,y:200,w:30,h:50,m:'iron'},{x:1000,y:150,w:110,h:20,m:'iron'},{x:1000,y:100,w:30,h:50,m:'glass'},{x:1080,y:100,w:30,h:50,m:'glass'},
+   {x:780,y:300,w:300,h:20,m:'iron'},{x:780,y:200,w:300,h:20,m:'wood'},{x:850,y:100,w:230,h:20,m:'iron'}
+ ]};
+ return L;
+}
+const levels=genLevels();
+
+class Alien{
+ constructor(x,y,type){
+  this.x=x;this.y=y;this.type=type||'normal';let cfg=ALIEN_TYPES[this.type]||ALIEN_TYPES.normal;
+  this.radius=cfg.radius;this.color=cfg.color;this.damage=cfg.damage;this.speedMult=cfg.speed;
+  this.vx=0;this.vy=0;this.launched=false;this.resting=false;this.stuckFrames=0;this.lastX=x;this.lastY=y;
+  this.abilityUsed=false;this.trail=[];
+ }
+ update(){
+  if(this.launched&&!this.resting){
+   if(this.type==='rapido') this.trail.push({x:this.x,y:this.y,life:10});
+   this.vy+=0.32;
+   this.x+=this.vx; this.y+=this.vy;
+   let moved=Math.hypot(this.x-this.lastX,this.y-this.lastY);
+   if(moved<0.2) this.stuckFrames++; else this.stuckFrames=0;
+   this.lastX=this.x;this.lastY=this.y;
+   if(this.stuckFrames>60) this.resting=true;
+   if(this.y+this.radius>550){this.y=550-this.radius;this.vy*=-0.42;this.vx*=0.75; if(Math.abs(this.vy)<1.2&&Math.abs(this.vx)<0.8){this.resting=true;this.vx=0;this.vy=0;}}
+   if(this.x>1260||this.x<-100||this.y<-200) this.resting=true;
+  }
+  this.trail=this.trail.filter(t=>{t.life--;return t.life>0;});
+ }
+ draw(){
+  // trail rápido
+  if(this.type==='rapido'){
+   this.trail.forEach(t=>{ctx.fillStyle=`rgba(0,255,255,${t.life/10*0.5})`;ctx.beginPath();ctx.arc(t.x,t.y,this.radius*0.6,0,Math.PI*2);ctx.fill();});
+  }
+  ctx.fillStyle='rgba(0,0,0,0.25)';ctx.beginPath();ctx.arc(this.x+3,this.y+4,this.radius,0,Math.PI*2);ctx.fill();
+  ctx.fillStyle=this.color;ctx.beginPath();ctx.arc(this.x,this.y,this.radius,0,Math.PI*2);ctx.fill();
+  ctx.strokeStyle=ALIEN_TYPES[this.type].stroke;ctx.lineWidth=2;ctx.stroke();
+  // detalles por tipo
+  if(this.type==='normal'){
+   ctx.strokeStyle='#00AA00';ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(this.x-6,this.y-10);ctx.lineTo(this.x-9,this.y-18);ctx.moveTo(this.x+6,this.y-10);ctx.lineTo(this.x+9,this.y-18);ctx.stroke();
+   ctx.fillStyle='#FFFF00';ctx.beginPath();ctx.arc(this.x-9,this.y-18,2.5,0,Math.PI*2);ctx.arc(this.x+9,this.y-18,2.5,0,Math.PI*2);ctx.fill();
+   ctx.fillStyle='black';ctx.beginPath();ctx.ellipse(this.x-6,this.y-2,5,7,0,0,Math.PI*2);ctx.ellipse(this.x+6,this.y-2,5,7,0,0,Math.PI*2);ctx.fill();
+   ctx.fillStyle='white';ctx.beginPath();ctx.arc(this.x-4,this.y-4,1.5,0,Math.PI*2);ctx.arc(this.x+8,this.y-4,1.5,0,Math.PI*2);ctx.fill();
+  }else if(this.type==='rapido'){
+   ctx.fillStyle='white';ctx.beginPath();ctx.arc(this.x-4,this.y-2,6,8,0,0,Math.PI*2);ctx.arc(this.x+5,this.y-2,6,8,0,0,Math.PI*2);ctx.fill();
+   ctx.fillStyle='black';ctx.beginPath();ctx.arc(this.x-4,this.y,3,0,Math.PI*2);ctx.arc(this.x+5,this.y,3,0,Math.PI*2);ctx.fill();
+   ctx.strokeStyle='#fff';ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(this.x-this.radius,this.y);ctx.lineTo(this.x-this.radius-8,this.y);ctx.stroke();
+  }else if(this.type==='pesado'){
+   ctx.fillStyle='#550000';ctx.beginPath();ctx.moveTo(this.x-10,this.y-6);ctx.lineTo(this.x-6,this.y-2);ctx.lineTo(this.x-10,this.y+2);ctx.fill();
+   ctx.fillStyle='#550000';ctx.beginPath();ctx.moveTo(this.x+10,this.y-6);ctx.lineTo(this.x+6,this.y-2);ctx.lineTo(this.x+10,this.y+2);ctx.fill();
+   ctx.fillStyle='black';ctx.beginPath();ctx.arc(this.x-7,this.y,5,0,Math.PI*2);ctx.arc(this.x+7,this.y,5,0,Math.PI*2);ctx.fill();
+  }else if(this.type==='explosivo'){
+   ctx.fillStyle='#331100';ctx.fillRect(this.x-2,this.y-this.radius-6,4,8);
+   ctx.fillStyle='#FF4400';ctx.beginPath();ctx.arc(this.x,this.y-this.radius-8,4,0,Math.PI*2);ctx.fill();
+   if(Math.random()<0.6){ctx.fillStyle='#FFFF00';ctx.beginPath();ctx.arc(this.x+Math.random()*2,this.y-this.radius-10,2,0,Math.PI*2);ctx.fill();}
+   ctx.fillStyle='black';ctx.beginPath();ctx.arc(this.x-5,this.y,4,0,Math.PI*2);ctx.arc(this.x+5,this.y,4,0,Math.PI*2);ctx.fill();
+  }else if(this.type==='perforador'){
+   ctx.fillStyle='#CCFF00';ctx.beginPath();ctx.moveTo(this.x+this.radius-4,this.y);ctx.lineTo(this.x+this.radius+10,this.y-4);ctx.lineTo(this.x+this.radius+10,this.y+4);ctx.closePath();ctx.fill();
+   ctx.fillStyle='black';ctx.beginPath();ctx.arc(this.x-5,this.y,4,0,Math.PI*2);ctx.arc(this.x+5,this.y,4,0,Math.PI*2);ctx.fill();
+   ctx.strokeStyle='#FF00FF';ctx.lineWidth=2;ctx.beginPath();ctx.arc(this.x,this.y,this.radius-4,0,Math.PI*2);ctx.stroke();
+  }else if(this.type==='gigante'){
+   ctx.fillStyle='#8B5A00';ctx.beginPath();ctx.arc(this.x,this.y,6,0,Math.PI*2);ctx.fill();
+   ctx.fillStyle='black';ctx.beginPath();ctx.arc(this.x-10,this.y-4,8,0,Math.PI*2);ctx.arc(this.x+10,this.y-4,8,0,Math.PI*2);ctx.fill();
+   ctx.fillStyle='white';ctx.beginPath();ctx.arc(this.x-6,this.y-6,3,0,Math.PI*2);ctx.arc(this.x+14,this.y-6,3,0,Math.PI*2);ctx.fill();
+   ctx.fillStyle='#FF0000';ctx.beginPath();ctx.arc(this.x,this.y+10,12,0,Math.PI);ctx.fill();
+  }
+ }
+ explode(){
+  createExplosion(this.x,this.y, this.type==='explosivo'?150:100);
+  let rad=this.type==='gigante'?180:this.type==='explosivo'?150:80;
+  let dmg=this.type==='gigante'?5:this.type==='explosivo'?4:2;
+  humans.forEach(h=>{if(!h.destroyed&&Math.hypot(this.x-h.x,this.y-h.y)<rad){h.destroyed=true;score+=500;}});
+  blocks.forEach(b=>{if(!b.destroyed&&Math.hypot(this.x-(b.x+b.width/2),this.y-(b.y+b.height/2))<rad){if(b.material==='iron'){b.takeDamage(this.type==='perforador'||this.type==='gigante'?3:1);}else{b.destroyed=true; createParticlesForBlock(b);} score+=b.points;}});
+  this.resting=true; playSound('explosion');
+ }
+ activateAbility(){
+  if(this.abilityUsed||!this.launched||this.resting) return;
+  if(this.type==='rapido'){this.vx*=1.7;this.vy*=1.3; this.abilityUsed=true; playSound('impact'); abilityEl.style.display='none';}
+  else if(this.type==='explosivo'){this.explode(); this.abilityUsed=true; abilityEl.style.display='none';}
+  else if(this.type==='perforador'){this.vx*=1.4; this.abilityUsed=true; this.drill=true; setTimeout(()=>this.drill=false,800); abilityEl.style.display='none';}
+  else if(this.type==='gigante'){this.explode(); this.abilityUsed=true;}
+ }
+}
+
+class HumanInCage{
+ constructor(x,y){this.x=x;this.y=y;this.radius=25;this.destroyed=false;}
+ draw(){if(this.destroyed) return; ctx.strokeStyle='#666';ctx.lineWidth=2; for(let i=-2;i<=2;i++){ctx.beginPath();ctx.moveTo(this.x+i*8,this.y-18);ctx.lineTo(this.x+i*8,this.y+18);ctx.stroke();} ctx.beginPath();ctx.arc(this.x,this.y,18,0,Math.PI*2);ctx.stroke(); ctx.fillStyle='#FFD4A3';ctx.beginPath();ctx.arc(this.x,this.y-4,7,0,Math.PI*2);ctx.fill(); ctx.fillStyle='#4169E1';ctx.fillRect(this.x-5,this.y+3,10,12);}
+}
+class Block{
+ constructor(x,y,w,h,mat){this.x=x;this.y=y;this.width=w;this.height=h;this.material=mat||'wood';this.maxHealth=MATERIALS[this.material].health;this.health=this.maxHealth;this.destroyed=false;}
+ takeDamage(d){
+  if(this.material==='glass'){this.destroyed=true; createGlassBreak(this.x+this.width/2,this.y+this.height/2); playSound('glass'); return;}
+  if(this.material==='iron' && d<1) d=1;
+  this.health-=d;
+  if(this.material==='iron'){createSparks(this.x+this.width/2,this.y+this.height/2); playSound('iron');}
+  else if(this.health>0){playSound('impact');}
+  if(this.health<=0){this.destroyed=true; createParticlesForBlock(this); score+=MATERIALS[this.material].points; scoreEl.textContent=score; if(this.material!=='glass') playSound('dust'); else playSound('glass');}
+ }
+ draw(){
+  if(this.destroyed) return;
+  let m=MATERIALS[this.material];
+  ctx.fillStyle=m.color; ctx.fillRect(this.x,this.y,this.width,this.height);
+  ctx.strokeStyle=m.stroke; ctx.lineWidth=2; ctx.strokeRect(this.x,this.y,this.width,this.height);
+  if(this.material==='wood'){ctx.strokeStyle='#A0522D';ctx.lineWidth=1; for(let i=0;i<this.height;i+=10){ctx.beginPath();ctx.moveTo(this.x,this.y+i);ctx.lineTo(this.x+this.width,this.y+i);ctx.stroke();}}
+  else if(this.material==='glass'){ctx.fillStyle='rgba(255,255,255,0.4)';ctx.fillRect(this.x+2,this.y+2,this.width-4,3); ctx.strokeStyle='rgba(255,255,255,0.6)';ctx.beginPath();ctx.moveTo(this.x+3,this.y+this.height-3);ctx.lineTo(this.x+this.width-6,this.y+3);ctx.stroke();}
+  else if(this.material==='iron'){ctx.fillStyle='#444';ctx.beginPath();ctx.arc(this.x+5,this.y+5,2.5,0,Math.PI*2);ctx.arc(this.x+this.width-5,this.y+5,2.5,0,Math.PI*2);ctx.arc(this.x+5,this.y+this.height-5,2.5,0,Math.PI*2);ctx.arc(this.x+this.width-5,this.y+this.height-5,2.5,0,Math.PI*2);ctx.fill(); if(this.health<this.maxHealth){ctx.strokeStyle='#FF0000';ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(this.x,this.y);ctx.lineTo(this.x+this.width,this.y+this.height);ctx.stroke();}}
+ }
+}
+
+function createParticlesForBlock(b){
+ if(b.material==='glass') createGlassBreak(b.x+b.width/2,b.y+b.height/2);
+ else if(b.material==='iron') createSparks(b.x+b.width/2,b.y+b.height/2);
+ else createDust(b.x+b.width/2,b.y+b.height/2);
+}
+function createExplosion(x,y,rad=120){
+ rad=rad||120;
+ for(let i=0;i<30;i++) particles.push({x,y,vx:(Math.random()-0.5)*14,vy:(Math.random()-0.5)*14,life:35,max:35,color:`hsl(${15+Math.random()*25},100%,${50+Math.random()*20}%)`,size:Math.random()*5+2,type:'exp'});
+ for(let i=0;i<12;i++) particles.push({x,y,vx:(Math.random()-0.5)*6,vy:(Math.random()-0.5)*6-2,life:25,color:'#555',size:Math.random()*4+2,type:'smoke'});
+ playSound('explosion');
+}
+function createGlassBreak(x,y){for(let i=0;i<18;i++) particles.push({x,y,vx:(Math.random()-0.5)*9,vy:(Math.random()-0.5)*9-1,life:30,color:'#88CCFF',size:Math.random()*4+1,type:'glass'});}
+function createSparks(x,y){for(let i=0;i<12;i++) particles.push({x,y,vx:(Math.random()-0.5)*7,vy:(Math.random()-0.5)*7,life:14,color:'#FFCC00',size:2,type:'spark'});}
+function createDust(x,y){for(let i=0;i<10;i++) particles.push({x,y,vx:(Math.random()-0.5)*4,vy:(Math.random()-0.5)*4-1,life:28,color:'#8B4513',size:Math.random()*3+1,type:'dust'});}
+
+let alien=null;
+function loadLevel(n){
+ let lvl=levels[n]; if(!lvl) return;
+ score=0; scoreEl.textContent=score; levelEl.textContent=n;
+ alienQueue=[...lvl.aliens]; humans=lvl.pigs.map(p=>new HumanInCage(p.x,p.y)); blocks=lvl.blocks.map(b=>new Block(b.x,b.y,b.w,b.h,b.m));
+ particles=[]; gameOver=false; waitingForNext=false; waitTimer=0;
+ spawnNext(); uiEl.style.display='block'; instructionsEl.style.display='block'; canvas.focus();
+}
+function spawnNext(){
+ if(alienQueue.length===0){alien=null; activeAlien=null; birdsEl.textContent='0'; alienNameEl.textContent='-'; return;}
+ let type=alienQueue.shift(); alien=new Alien(150,550-100,type); activeAlien=alien;
+ birdsEl.textContent=alienQueue.length+1; alienNameEl.textContent=ALIEN_TYPES[type].name+' - '+ALIEN_TYPES[type].desc;
+ abilityEl.style.display='none';
+}
+function drawStars(){stars.forEach(s=>{ctx.fillStyle=`rgba(255,255,255,${s.a})`;ctx.fillRect(s.x,s.y,s.r,s.r);});}
+function drawMenu(){
+ ctx.fillStyle='#1a1a2e';ctx.fillRect(0,0,1200,600);drawStars();
+ ctx.fillStyle='#00FF00';ctx.font='bold 70px Arial';ctx.textAlign='center';ctx.fillText('INVASIÓN ALIEN PRO',600,110);
+ ctx.fillStyle='#FFFF00';ctx.font='20px Arial';ctx.fillText('20 niveles - Torres, Puentes, Fortalezas - Madera, Cristal, Hierro',600,145);
+ ctx.fillStyle='#fff';ctx.font='16px Arial';ctx.fillText('Verde Normal | Cyan Rápido (Nv4) | Rojo Pesado (Nv7) | Naranja Bomba (Nv10) | Violeta Perforador (Nv14) | Dorado Gigante (Nv18)',600,175);
+ let by=210,bw=300,bh=60;
+ [{t:'JUGAR',y:by},{t:'NUEVO USUARIO',y:by+75}].forEach((b,i)=>{
+   ctx.fillStyle=i===0?'#00CC00':'#FF6600';ctx.fillRect(600-bw/2,b.y,bw,bh);ctx.strokeStyle=i===0?'#00FF00':'#FF9900';ctx.lineWidth=4;ctx.strokeRect(600-bw/2,b.y,bw,bh);
+   ctx.fillStyle='white';ctx.font='bold 28px Arial';ctx.fillText(b.t,600,b.y+40);
+ });
+ ctx.fillStyle='#AAA';ctx.font='18px Arial';ctx.fillText('Progreso: Nivel '+unlockedLevels+' desbloqueado',600,380);
+ // preview aliens
+ let px=250; Object.keys(ALIEN_TYPES).forEach(k=>{let a=ALIEN_TYPES[k]; ctx.fillStyle=a.color;ctx.beginPath();ctx.arc(px,460,a.radius,0,Math.PI*2);ctx.fill(); ctx.fillStyle='white';ctx.font='12px Arial';ctx.fillText(k,px,490); px+=150;});
+}
+function drawNewUserConfirm(){
+ ctx.fillStyle='rgba(0,0,0,0.9)';ctx.fillRect(0,0,1200,600);
+ let pw=600,ph=300,px=(1200-pw)/2,py=(600-ph)/2;
+ ctx.fillStyle='#1a1a2e';ctx.fillRect(px,py,pw,ph);ctx.strokeStyle='#FF6600';ctx.lineWidth=5;ctx.strokeRect(px,py,pw,ph);
+ ctx.fillStyle='#FF6600';ctx.font='bold 36px Arial';ctx.textAlign='center';ctx.fillText('¿NUEVO USUARIO?',600,py+60);
+ ctx.fillStyle='white';ctx.font='22px Arial';ctx.fillText('Se borrará todo tu progreso',600,py+120);ctx.fillText('y empezarás desde el nivel 1',600,py+150);
+ ctx.fillStyle='#00CC00';ctx.fillRect(px+100,py+200,150,60);ctx.strokeStyle='#00FF00';ctx.lineWidth=3;ctx.strokeRect(px+100,py+200,150,60);
+ ctx.fillStyle='#CC0000';ctx.fillRect(px+350,py+200,150,60);ctx.strokeStyle='#FF0000';ctx.strokeRect(px+350,py+200,150,60);
+ ctx.fillStyle='white';ctx.font='bold 28px Arial';ctx.fillText('SÍ',px+175,py+240);ctx.fillText('NO',px+425,py+240);
+}
+function drawLevelSelect(){
+ ctx.fillStyle='#1a1a2e';ctx.fillRect(0,0,1200,600);drawStars();
+ ctx.fillStyle='#00FF00';ctx.font='bold 45px Arial';ctx.textAlign='center';ctx.fillText('20 NIVELES - DIFICULTAD PROGRESIVA',600,50);
+ let sx=100,sy=110,spx=110,spy=105,sz=80;
+ for(let i=1;i<=20;i++){let row=Math.floor((i-1)/10),col=(i-1)%10,x=sx+col*spx,y=sy+row*spy,unlocked=i<=unlockedLevels;
+   ctx.fillStyle=unlocked?'#006600':'#333';ctx.fillRect(x,y,sz,sz);ctx.strokeStyle=unlocked?'#00FF00':'#666';ctx.lineWidth=3;ctx.strokeRect(x,y,sz,sz);
+   ctx.fillStyle=unlocked?'white':'#666';ctx.font='bold 32px Arial';ctx.fillText(i.toString(),x+sz/2,y+48);
+   if(!unlocked){ctx.font='20px Arial';ctx.fillText('🔒',x+sz/2,y+20);}
+   else{let mat=i<=3?'Madera':i<=6?'Mixto':i<=10?'Hierro':i<=15?'Extremo':'TITÁN'; ctx.font='10px Arial';ctx.fillText(mat,x+sz/2,y+65);}
+ }
+ ctx.fillStyle='#660000';ctx.fillRect(50,500,150,50);ctx.strokeStyle='#F00';ctx.lineWidth=3;ctx.strokeRect(50,500,150,50);ctx.fillStyle='white';ctx.font='bold 22px Arial';ctx.fillText('VOLVER',125,532);
+ ctx.fillStyle='#AAA';ctx.font='16px Arial';ctx.fillText('Madera 1 golpe | Cristal frágil | Hierro 3 golpes | Cada nivel añade torres, puentes, fortalezas',600,470);
+}
+function drawStory(){
+ ctx.fillStyle='#0a0a1a';ctx.fillRect(0,0,1200,600);
+ let cur=stories[currentLevel]; if(!cur||storyStep>=cur.length){loadLevel(currentLevel);gameState=STATES.PLAYING;return;}
+ let panel=cur[storyStep];
+ ctx.fillStyle='#1a1a2e';ctx.fillRect(100,100,1000,400);ctx.strokeStyle='#00FF00';ctx.lineWidth=5;ctx.strokeRect(100,100,1000,400);
+ ctx.fillStyle=ALIEN_TYPES[ Object.keys(ALIEN_TYPES)[currentLevel%6] ]?.color||'#00FF00';ctx.beginPath();ctx.arc(600,220,50,0,Math.PI*2);ctx.fill();
+ ctx.fillStyle='#FFFF00';ctx.font='bold 28px Arial';ctx.textAlign='center';ctx.fillText(panel.speaker,600,310);
+ ctx.fillStyle='white';ctx.font='22px Arial';wrapText(panel.text,600,360,800,30);
+ ctx.fillStyle='#006600';ctx.fillRect(500,460,200,50);ctx.strokeStyle='#00FF00';ctx.lineWidth=3;ctx.strokeRect(500,460,200,50);ctx.fillStyle='white';ctx.font='bold 22px Arial';ctx.fillText('CONTINUAR',600,492);
+}
+function wrapText(t,x,y,mw,lh){let w=t.split(' '),l='',ty=y;for(let i=0;i<w.length;i++){let tl=l+w[i]+' ';if(ctx.measureText(tl).width>mw&&i>0){ctx.fillText(l,x,ty);l=w[i]+' ';ty+=lh;}else l=tl;}ctx.fillText(l,x,ty);}
+function drawGround(){ctx.fillStyle='#228B22';ctx.fillRect(0,550,1200,50);ctx.fillStyle='#8B4513';ctx.fillRect(0,550,1200,10);}
+function drawSlingshot(){
+ let by=450; ctx.strokeStyle='#654321';ctx.lineWidth=6;ctx.beginPath();ctx.moveTo(130,by+50);ctx.lineTo(150,by);ctx.lineTo(170,by+50);ctx.stroke();ctx.fillStyle='#8B4513';ctx.fillRect(145,by+50,10,50);
+ if(alien&&!alien.launched&&!isDragging){ctx.strokeStyle='#4A3010';ctx.lineWidth=3;ctx.beginPath();ctx.moveTo(130,by+50);ctx.lineTo(alien.x,alien.y);ctx.moveTo(170,by+50);ctx.lineTo(alien.x,alien.y);ctx.stroke();}
+ if(isDragging&&alien){ctx.strokeStyle='#222';ctx.lineWidth=4;ctx.beginPath();ctx.moveTo(130,by+50);ctx.lineTo(alien.x,alien.y);ctx.stroke();ctx.beginPath();ctx.moveTo(170,by+50);ctx.lineTo(alien.x,alien.y);ctx.stroke();}
+}
+function drawAim(){
+ if(isDragging&&alien){
+  let dx=dragStart.x-dragEnd.x,dy=dragStart.y-dragEnd.y,sp=Math.hypot(dx,dy),maxS=60,sm=Math.min(sp/3.5,maxS),ang=Math.atan2(dy,dx);
+  let vx=Math.cos(ang)*sm*alien.speedMult,vy=Math.sin(ang)*sm*alien.speedMult,x=dragStart.x,y=dragStart.y;
+  ctx.fillStyle='rgba(255,255,255,0.5)'; for(let i=0;i<70;i++){vy+=0.32;x+=vx;y+=vy;if(y>550)break;ctx.beginPath();ctx.arc(x,y,i%5==0?5:2,0,Math.PI*2);ctx.fill();}
+ }
+}
+
+canvas.addEventListener('click',e=>{
+ let r=canvas.getBoundingClientRect(),x=(e.clientX-r.left)*(canvas.width/r.width),y=(e.clientY-r.top)*(canvas.height/r.height);
+ if(gameState===STATES.MENU){let bw=300,bh=60,by=210; if(x>=600-bw/2&&x<=600+bw/2&&y>=by&&y<=by+bh){currentLevel=unlockedLevels;storyStep=0;gameState=STATES.STORY;initAudio();} if(x>=600-bw/2&&x<=600+bw/2&&y>=by+75&&y<=by+75+bh){gameState=STATES.NEW_USER_CONFIRM;}}
+ else if(gameState===STATES.NEW_USER_CONFIRM){let px=300,py=150; if(x>=px+100&&x<=px+250&&y>=py+200&&y<=py+260){localStorage.removeItem('unlockedLevels');unlockedLevels=1;gameState=STATES.MENU;} if(x>=px+350&&x<=px+500&&y>=py+200&&y<=py+260){gameState=STATES.MENU;}}
+ else if(gameState===STATES.LEVEL_SELECT){if(x>=50&&x<=200&&y>=500&&y<=550){gameState=STATES.MENU;return;}let sx=100,sy=110,spx=110,spy=105,sz=80;for(let i=1;i<=20;i++){let row=Math.floor((i-1)/10),col=(i-1)%10,lx=sx+col*spx,ly=sy+row*spy;if(x>=lx&&x<=lx+sz&&y>=ly&&y<=ly+sz&&i<=unlockedLevels){currentLevel=i;storyStep=0;gameState=STATES.STORY;initAudio();}}}
+ else if(gameState===STATES.STORY){if(x>=500&&x<=700&&y>=460&&y<=510)storyStep++;}
+ else if(gameState===STATES.LEVEL_COMPLETE){gameState=STATES.LEVEL_SELECT;}
+ else if(gameState===STATES.GAME_OVER){loadLevel(currentLevel);gameState=STATES.PLAYING;}
+ else if(gameState===STATES.PLAYING && alien && alien.launched && !alien.resting){alien.activateAbility();}
+});
+canvas.addEventListener('mousedown',e=>{
+ if(gameState!==STATES.PLAYING||gameOver||waitingForNext) return;
+ let r=canvas.getBoundingClientRect(),x=(e.clientX-r.left)*(canvas.width/r.width),y=(e.clientY-r.top)*(canvas.height/r.height);
+ if(alien&&!alien.launched&&Math.hypot(x-alien.x,y-alien.y)<alien.radius*1.5){isDragging=true;dragStart={x:150,y:450};}
+});
+canvas.addEventListener('mousemove',e=>{
+ if(!isDragging) return;
+ let r=canvas.getBoundingClientRect(),mx=(e.clientX-r.left)*(canvas.width/r.width),my=(e.clientY-r.top)*(canvas.height/r.height);
+ let dx=mx-dragStart.x,dy=my-dragStart.y,d=Math.hypot(dx,dy);if(d>maxDragDistance){let a=Math.atan2(dy,dx);mx=dragStart.x+Math.cos(a)*maxDragDistance;my=dragStart.y+Math.sin(a)*maxDragDistance;}
+ dragEnd={x:mx,y:my}; if(alien){alien.x=mx;alien.y=my;}
+});
+canvas.addEventListener('mouseup',e=>{
+ if(!isDragging||!alien) return; isDragging=false;
+ let dx=dragStart.x-dragEnd.x,dy=dragStart.y-dragEnd.y,sp=Math.hypot(dx,dy),maxS=60,sm=Math.min(sp/3.5,maxS),ang=Math.atan2(dy,dx);
+ if(sp>12){alien.vx=Math.cos(ang)*sm*alien.speedMult; alien.vy=Math.sin(ang)*sm*alien.speedMult; alien.launched=true; alien.stuckFrames=0; playSound('launch');
+  if(alien.type!=='normal') abilityEl.style.display='block'; else abilityEl.style.display='none';
+ }});
+window.addEventListener('keydown',e=>{if(e.code==='Space'&&gameState===STATES.PLAYING&&alien&&alien.launched){e.preventDefault();alien.activateAbility();} if(gameState===STATES.STORY&&(e.key==='Enter'||e.key===' ')) storyStep++;});
+
+function checkCollisions(){
+ if(!alien||!alien.launched||alien.resting) return;
+ humans.forEach(h=>{if(h.destroyed) return; if(Math.hypot(alien.x-h.x,alien.y-h.y)<alien.radius+h.radius){h.destroyed=true; score+=500; scoreEl.textContent=score; createDust(h.x,h.y); playSound('impact'); if(alien.type==='explosivo'||alien.type==='gigante') alien.explode(); else {alien.vx*=alien.type==='pesado'?0.85:alien.type==='perforador'?0.9:0.5; alien.vy*=0.5;}}});
+ blocks.forEach(b=>{
+  if(b.destroyed) return;
+  let cx=Math.max(b.x,Math.min(alien.x,b.x+b.width)),cy=Math.max(b.y,Math.min(alien.y,b.y+b.height));
+  if(Math.hypot(alien.x-cx,alien.y-cy)<alien.radius){
+   let isPerforator=alien.type==='perforador',isGiant=alien.type==='gigante',isHeavy=alien.type==='pesado',isExplosive=alien.type==='explosivo';
+   if(b.material==='glass'){b.destroyed=true; createGlassBreak(b.x+b.width/2,b.y+b.height/2); score+=50;}
+   else if(b.material==='iron'){
+     if(isPerforator||isGiant){b.takeDamage(isGiant?3:2); if(!b.destroyed) createSparks(b.x+b.width/2,b.y+b.height/2);}
+     else if(isHeavy){b.takeDamage(1.5); createSparks(b.x+b.width/2,b.y+b.height/2);}
+     else if(isExplosive){alien.explode();}
+     else{b.takeDamage(0.5); createSparks(b.x+b.width/2,b.y+b.height/2);}
+   } else { // wood
+     if(isHeavy||isGiant||isPerforator){b.takeDamage(2); createDust(b.x+b.width/2,b.y+b.height/2);}
+     else{b.destroyed=true; createDust(b.x+b.width/2,b.y+b.height/2); score+=100;}
+   }
+   if(b.destroyed) scoreEl.textContent=score;
+   if(!isPerforator&&!isGiant&&b.material!=='glass'){alien.vx*=(isHeavy?0.88:0.62); alien.vy*=0.62;}
+   if(b.material==='glass'&&!b.destroyed) { /* ya destruido */ }
+   if(isExplosive&&b.destroyed) { /* explosion ya */ }
+   if(b.destroyed&&b.material==='iron'&&isHeavy) { /* sigue */ }
+   if(isExplosive&&!alien.resting){alien.explode();}
+  }
+ });
+}
+function resetAlien(){
+ if(alien&&alien.resting&&!waitingForNext&&alienQueue.length>=0){waitingForNext=true;waitTimer=70;}
+ if(waitingForNext){waitTimer--; if(waitTimer<=0){waitingForNext=false; if(alienQueue.length>0) spawnNext(); else {alien=null; activeAlien=null;}}}
+}
+function checkWinLose(){
+ let allDead=humans.every(h=>h.destroyed);
+ if(allDead&&!gameOver){gameOver=true; if(currentLevel>=unlockedLevels&&currentLevel<20){unlockedLevels=currentLevel+1; localStorage.setItem('unlockedLevels',unlockedLevels);} setTimeout(()=>{gameState=STATES.LEVEL_COMPLETE; uiEl.style.display='none'; instructionsEl.style.display='none'; abilityEl.style.display='none';},800);}
+ else if(alienQueue.length===0&&(!alien||alien.resting)&&!allDead&&!gameOver){gameOver=true; setTimeout(()=>{gameState=STATES.GAME_OVER; uiEl.style.display='none'; instructionsEl.style.display='none'; abilityEl.style.display='none';},800);}
+}
+function drawLevelComplete(){
+ ctx.fillStyle='rgba(0,0,0,0.85)';ctx.fillRect(0,0,1200,600);
+ ctx.fillStyle='#00FF00';ctx.font='bold 60px Arial';ctx.textAlign='center';ctx.fillText('¡NIVEL '+currentLevel+' COMPLETADO!',600,220);
+ ctx.fillStyle='white';ctx.font='30px Arial';ctx.fillText('Puntuación: '+score,600,270);
+ if(currentLevel<20){ctx.fillStyle='#FFFF00';ctx.font='22px Arial';ctx.fillText('¡Nivel '+(currentLevel+1)+' desbloqueado!',600,310);
+  if([4,7,10,14,18].includes(currentLevel)){let alienUnlock={4:'¡Rápido Cyan!',7:'¡Pesado Rojo!',10:'¡Bomba Naranja!',14:'¡Perforador Violeta!',18:'¡Titán Dorado!'}[currentLevel]; ctx.fillStyle='#FF8800';ctx.font='bold 24px Arial';ctx.fillText('¡NUEVO ALIEN! '+alienUnlock,600,350);}}
+ else{ctx.fillStyle='#FFD700';ctx.font='28px Arial';ctx.fillText('¡HAS COMPLETADO LOS 20 NIVELES PRO!',600,310);}
+ ctx.fillStyle='#AAA';ctx.font='20px Arial';ctx.fillText('Click o ENTER para continuar',600,450);
+}
+function drawGameOver(){
+ ctx.fillStyle='rgba(0,0,0,0.85)';ctx.fillRect(0,0,1200,600);
+ ctx.fillStyle='#FF3333';ctx.font='bold 60px Arial';ctx.textAlign='center';ctx.fillText('MISIÓN FALLIDA',600,240);
+ ctx.fillStyle='white';ctx.font='28px Arial';ctx.fillText('Puntuación: '+score,600,290);
+ ctx.fillStyle='#AAA';ctx.font='20px Arial';ctx.fillText('Click o ENTER para reintentar',600,350);
+}
+
+function gameLoop(){
+ ctx.clearRect(0,0,1200,600);
+ if(gameState===STATES.MENU) drawMenu();
+ else if(gameState===STATES.NEW_USER_CONFIRM) drawNewUserConfirm();
+ else if(gameState===STATES.LEVEL_SELECT) drawLevelSelect();
+ else if(gameState===STATES.STORY) drawStory();
+ else if(gameState===STATES.PLAYING){
+  ctx.fillStyle='#87CEEB';ctx.fillRect(0,0,550,550); drawGround();
+  // Optimización: dibujar solo bloques no destruidos
+  for(let i=0;i<blocks.length;i++) if(!blocks[i].destroyed) blocks[i].draw();
+  for(let i=0;i<humans.length;i++) humans[i].draw();
+  drawSlingshot();
+  if(alien){alien.update(); alien.draw();}
+  // partículas optimizadas
+  for(let i=particles.length-1;i>=0;i--){
+   let p=particles[i]; p.x+=p.vx; p.y+=p.vy; p.vy+=p.type==='glass'?0.2:0.15; p.life--;
+   if(p.type==='exp'){ctx.fillStyle=p.color; ctx.beginPath();ctx.arc(p.x,p.y,p.size*(p.life/p.max)*1.2,0,Math.PI*2);ctx.fill();}
+   else if(p.type==='glass'){ctx.fillStyle=p.color; ctx.fillRect(p.x,p.y,p.size,p.size);}
+   else{ctx.fillStyle=p.color; ctx.beginPath();ctx.arc(p.x,p.y,p.size,0,Math.PI*2);ctx.fill();}
+   if(p.life<=0) particles.splice(i,1);
+  }
+  drawAim(); checkCollisions(); resetAlien(); checkWinLose();
+ } else if(gameState===STATES.LEVEL_COMPLETE) drawLevelComplete();
+ else if(gameState===STATES.GAME_OVER) drawGameOver();
+ requestAnimationFrame(gameLoop);
+}
+gameLoop();
+canvas.focus();
+</script>
+</body>
+</html>
